@@ -1,0 +1,21 @@
+{
+  "distDir": "<打包产物目录，如 dist / build / out>",
+
+  "publish": {
+    "repoDir": "<后端 git 仓库目录，相对本文件所在目录，如 ../server>",
+    "targetDir": "<产物覆盖到仓库里的哪个目录，如 ../server/public>",
+    "trackedPath": "<git add 的范围，相对 repoDir，如 public>",
+    "commitMessage": "chore(public): 更新前端构建产物 {time}",
+    "maxPushAttempts": 5
+  },
+
+  "remote": {
+    "host": "<测试服务器 IP>",
+    "user": "<SSH 账号>",
+    "password": "<SSH 密码>",
+    "target": "<服务器上被覆盖的目录，如 /var/www/xxx/public>",
+    "archiveDir": "/tmp",
+    "dirMode": "755",
+    "fileMode": "644"
+  }
+}

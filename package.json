@@ -1,0 +1,31 @@
+{
+  "name": "@wujiabao/deploy-kit-cli",
+  "version": "1.0.4",
+  "description": "前端构建产物发布与部署工具：一键接入项目、严格替换目标仓库并推送 Git、部署到远程服务器",
+  "keywords": [
+    "deploy",
+    "deploy-kit",
+    "publish",
+    "release",
+    "scp",
+    "rsync",
+    "frontend",
+    "cli"
+  ],
+  "author": "JIA <jiabao528@qq.com>",
+  "license": "MIT",
+  "bin": {
+    "deploy-kit": "bootstrap.js"
+  },
+  "files": [
+    "bootstrap.js",
+    "completion.ps1",
+    "scripts",
+    "deploy.config.template.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=16"
+  }
+}

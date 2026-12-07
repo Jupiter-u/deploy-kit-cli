@@ -1,0 +1,12 @@
+# 本地私密配置（含服务器真实密码，严禁入库）
+deploy.config.json
+
+# 未脱敏原始文档（含真实服务器信息，仅供本地查看）
+docs/README.original.md
+
+# WorkBuddy 工作目录（工作日志含敏感信息）
+.workbuddy/
+
+node_modules/
+*.log
+.DS_Store
