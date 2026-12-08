@@ -68,13 +68,16 @@ function deploy-kit { node D:\path\to\deploy-kit-cli\bootstrap.js @args }
 
 ```powershell
 # 自动写入 $PROFILE（推荐，执行一次即可）
+# 会向 powershell / pwsh 询问真实的 $PROFILE（Documents 被 OneDrive 接管也能定位），
+# 写入的是一行“运行时按 deploy-kit 命令位置定位 completion.ps1”的加载器，
+# 并且会把指向旧路径的历史行就地替换，不会出现“每次开终端都报错”
 deploy-kit --install-completion
 
 # 若提示找不到可写入的配置（如 Documents 被 OneDrive 接管/只读），手动执行：
 $pkgDir = Get-ChildItem (npm root -g) -Directory -Filter '*deploy-kit*' | Select-Object -First 1
 $completion = Join-Path $pkgDir.FullName 'completion.ps1'
 New-Item -ItemType Directory -Force (Split-Path $completion) | Out-Null
-Add-Content $PROFILE ". $completion"
+Add-Content $PROFILE "if (Test-Path '$completion') { . '$completion' }"
 
 # 只让当前窗口临时生效
 $pkgDir = Get-ChildItem (npm root -g) -Directory -Filter '*deploy-kit*' | Select-Object -First 1
@@ -292,3 +295,21 @@ sudo chmod -R u+rwX <target>
 - 远端替换是「删掉再复制」，不保留旧文件；服务器上的历史版本需要靠备份或版本管理。
 - 服务器密码写在配置里时务必让配置文件不入库；也可以只通过 `DEPLOY_PASS` 环境变量提供。
 - Windows 下 `tar`、`ssh`、`scp` 需在 PATH 中（Win10 1809+ 默认自带）。
+
+## 常见问题
+
+**每次开新终端都报 `...completion.ps1 项识别为 cmdlet、函数...`**
+
+`$PROFILE` 里留的是 deploy-kit 搬家／重装前的旧路径，那个文件已经不存在，PowerShell 每次启动都会去 dot-source 它。重新执行一次即可自愈——它会把旧行就地替换成「运行时按 `deploy-kit` 命令位置定位 `completion.ps1`」的加载器，之后 CLI 搬家、重装、换 node 版本都不会再失效：
+
+```powershell
+deploy-kit --install-completion
+```
+
+**`tar: Option --force-local is not supported`**
+
+≤1.0.4 在 Windows 下无条件给 tar 加了 GNU 专有参数 `--force-local`，Windows 自带的 bsdtar 不认识，打包阶段直接失败。1.0.5 起改为「先不带该参数打包，失败再带它重试」，同时兼容 bsdtar 与 GNU tar。升级：
+
+```bash
+npm i -g @wujiabao/deploy-kit-cli@latest
+```

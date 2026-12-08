@@ -12,6 +12,8 @@ const path = require('path')
 
 const SOURCE_SCRIPTS = path.join(__dirname, 'scripts')
 const SCRIPT_FILES = ['publish-to-php.js', 'deploy-to-test.js']
+// 全局安装后 completion.ps1 在 <npm 全局目录>/node_modules/<包名>/ 下，用于运行时定位
+const PKG_NAME = require(path.join(__dirname, 'package.json')).name
 
 const NPM_SCRIPTS = {
   'publish:php': 'node scripts/publish-to-php.js',
@@ -92,33 +94,95 @@ if (args.copy === true) {
   process.exit(0)
 }
 
-// 把 completion.ps1 写进 PowerShell 的 $PROFILE，启用 Tab 补全
-// 只在 profile 所在目录已存在时写入，避免在 OneDrive/只读目录上创建目录导致卡住
-function installCompletion() {
+// 找本机真实存在的 PowerShell 配置文件：先问 powershell / pwsh 要 $PROFILE，
+// 这样 Documents 被 OneDrive 接管、路径被重定向时也能拿到正确位置；询问失败才回落到常见路径
+function detectProfileFiles() {
   const os = require('os')
-  const line = `. ${path.join(__dirname, 'completion.ps1')}`
+  const { spawnSync } = require('child_process')
+  const files = []
+  const add = (value) => {
+    const file = (value || '').trim()
+    if (!file) return
+    if (!files.some((item) => item.toLowerCase() === file.toLowerCase())) files.push(file)
+  }
+
+  ;['powershell', 'pwsh'].forEach((exe) => {
+    const r = spawnSync(exe, ['-NoProfile', '-Command', '$PROFILE'], { encoding: 'utf8' })
+    if (r.status === 0) add((r.stdout || '').trim().split(/\r?\n/).pop())
+  })
+
   const home = os.homedir()
-  const targets = [
-    path.join(home, 'Documents', 'WindowsPowerShell', 'Microsoft.PowerShell_profile.ps1'),
-    path.join(home, 'Documents', 'PowerShell', 'Microsoft.PowerShell_profile.ps1'),
-  ]
+  add(path.join(home, 'Documents', 'WindowsPowerShell', 'Microsoft.PowerShell_profile.ps1'))
+  add(path.join(home, 'Documents', 'PowerShell', 'Microsoft.PowerShell_profile.ps1'))
+  return files
+}
+
+// 一行式加载器：每次开终端都会用 Get-Command 找到 deploy-kit 命令的真实位置，
+// 再拼出全局 node_modules 里的 completion.ps1——所以 CLI 搬家、换 node 版本（全局目录随之变化）、
+// 重新 npm i -g 之后都不会失效；只有命令找不到时才回退到安装时记录的绝对路径
+function buildCompletionLine() {
+  const rel = `node_modules/${PKG_NAME}/completion.ps1`
+  const fallback = path.join(__dirname, 'completion.ps1').replace(/'/g, "''")
+  const body = [
+    '$dkCmd = Get-Command deploy-kit -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1',
+    `if ($dkCmd) { $dkFile = Join-Path (Split-Path $dkCmd.Source) '${rel}' }`,
+    `if (-not $dkFile -or -not (Test-Path $dkFile)) { $dkFile = '${fallback}' }`,
+    'if (Test-Path $dkFile) { . $dkFile }',
+    'Remove-Variable dkCmd, dkFile -ErrorAction SilentlyContinue',
+  ].join('; ')
+  return `. { ${body} }`
+}
+
+function isCompletionLine(line) {
+  return /deploy-kit/i.test(line) && /completion\.ps1/i.test(line)
+}
+
+// 把 completion.ps1 引用写进 PowerShell 的 $PROFILE，启用 Tab 补全
+// 已有引用行（常见于 deploy-kit 搬家后指向旧路径）会就地更新，旧路径导致的每次启动报错同时被修掉
+function installCompletion() {
+  const line = buildCompletionLine()
+  const targets = detectProfileFiles()
 
   const written = []
   const skipped = []
   targets.forEach((file) => {
     const dir = path.dirname(file)
+    // 只写已存在的目录，避免在 OneDrive/只读目录上创建目录导致卡住
     if (!fs.existsSync(dir)) {
       skipped.push(file)
       return
     }
     try {
       const content = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
-      if (content.includes('deploy-kit\\completion.ps1') || content.includes('deploy-kit/completion.ps1')) {
-        log(`补全已存在: ${file}`)
+      const eol = content.includes('\r\n') ? '\r\n' : '\n'
+      const lines = content.split(/\r?\n/)
+      const hits = lines.filter(isCompletionLine)
+
+      if (hits.length > 0) {
+        if (hits.length === 1 && hits[0].trim() === line) {
+          log(`补全已是最新: ${file}`)
+          written.push(file)
+          return
+        }
+        let replaced = false
+        const next = []
+        lines.forEach((item) => {
+          if (!isCompletionLine(item)) {
+            next.push(item)
+            return
+          }
+          if (replaced) return
+          next.push(line)
+          replaced = true
+        })
+        fs.writeFileSync(file, next.join(eol), 'utf8')
+        log(`补全路径已更新: ${file}`)
         written.push(file)
         return
       }
-      fs.appendFileSync(file, `\r\n# deploy-kit Tab 补全\r\n${line}\r\n`, 'utf8')
+
+      const prefix = content === '' ? '' : content.endsWith('\n') ? content : `${content}${eol}`
+      fs.writeFileSync(file, `${prefix}# deploy-kit Tab 补全${eol}${line}${eol}`, 'utf8')
       log(`已写入补全配置: ${file}`)
       written.push(file)
     } catch (err) {
@@ -136,7 +200,7 @@ function installCompletion() {
   if (skipped.length > 0) {
     console.log(`  New-Item -ItemType Directory -Force "${path.dirname(skipped[0])}" | Out-Null`)
   }
-  console.log(`  Add-Content $PROFILE '. ${path.join(__dirname, 'completion.ps1')}'`)
+  console.log(`  Add-Content $PROFILE '${line}'`)
   console.log('只在本窗口临时启用：')
   console.log(`  . ${path.join(__dirname, 'completion.ps1')}`)
 }
@@ -305,7 +369,7 @@ function buildReadmeSection(config) {
 - 部署账号对 \`${remote.target}\` 没有写权限时，脚本会给出修复命令：
   \`sudo chown -R <user>:<user> ${remote.target}\`、\`sudo chmod -R u+rwX ${remote.target}\`，修复后重试。
 - 远端替换是「删掉再复制」，不保留历史文件，重要环境请先备份。
-- 远程部署依赖系统的 \`tar\`、\`ssh\`、\`scp\`（Windows 10+ 自带 OpenSSH 即可）。
+- 远程部署依赖系统的 \`tar\`、\`ssh\`、\`scp\`（Windows 10+ 自带 OpenSSH 与 bsdtar 即可；脚本兼容 bsdtar 不支持 GNU 参数 \`--force-local\` 的情况）。
 <!-- deploy-kit:end -->`
 }
 

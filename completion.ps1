@@ -1,7 +1,10 @@
 ﻿# deploy-kit 的 PowerShell Tab 补全
 # 启用方式（任选其一）：
-#   1) deploy-kit --install-completion   自动写入 $PROFILE
-#   2) 手动在 $PROFILE 里加一行：. <本文件完整路径>
+#   1) deploy-kit --install-completion   自动写入 $PROFILE（推荐，会顺带修正指向旧路径的引用行）
+#   2) 手动在 $PROFILE 里加一行加载器（按命令实际安装位置定位，搬家/换 node 版本都不会失效）：
+#      . { $c = Get-Command deploy-kit -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+#          if ($c) { $f = Join-Path (Split-Path $c.Source) 'node_modules/@wujiabao/deploy-kit-cli/completion.ps1' }
+#          if (Test-Path $f) { . $f }; Remove-Variable c, f -ErrorAction SilentlyContinue }
 #   3) 临时启用：在终端里执行 . <本文件完整路径>
 # 效果：
 #   1) 输入 deploy-k 按 Tab → 补全命令名 deploy-kit
@@ -9,6 +12,10 @@
 
 # 本文件与 bootstrap.js 同目录，安装到全局 node_modules 后同样有效
 $script:DeployKitBin = Join-Path $PSScriptRoot 'bootstrap.js'
+
+if (-not (Test-Path $script:DeployKitBin)) {
+    Write-Warning "deploy-kit: 未找到 $script:DeployKitBin，请重新执行 npm i -g @wujiabao/deploy-kit-cli 或 deploy-kit --install-completion"
+}
 
 $script:DeployKitCompleter = {
     param($wordToComplete, $commandAst, $cursorPosition)

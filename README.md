@@ -101,6 +101,33 @@ DEPLOY_HOST / DEPLOY_USER / DEPLOY_PASS / DEPLOY_PATH / DEPLOY_CONFIG
 - `distDir` 必须是**完整**的站点产物目录；顶层的每个条目都会被整体替换（先删后复制，不保留旧文件）。
 - git 推送冲突时脚本会暂停等待人工解决冲突后按 Enter 继续。
 - Windows 下 `tar`、`ssh`、`scp` 需在 PATH 中（Win10 1809+ 默认自带）。
+- Windows 自带的是 bsdtar（`C:\Windows\System32\tar.exe`），不支持 GNU 专有参数 `--force-local`；脚本已按「先不带该参数打包，失败再用它重试」兼容 bsdtar 与 GNU tar 两种实现，无需手工处理。
+
+## 常见问题
+
+**每次打开终端都报 `...completion.ps1 项识别为 cmdlet、函数...`**
+
+`$PROFILE` 里还留着 deploy-kit 搬家／重装前的旧路径（旧目录已不存在），PowerShell 每次启动都会去 dot-source 这个不存在的文件。修复：
+
+```powershell
+deploy-kit --install-completion
+```
+
+该命令会把 profile 里所有 deploy-kit 补全引用行去重后就地替换成一行**运行时定位**的加载器，不再写死绝对路径：
+
+```powershell
+. { $dkCmd = Get-Command deploy-kit -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; if ($dkCmd) { $dkFile = Join-Path (Split-Path $dkCmd.Source) 'node_modules/@wujiabao/deploy-kit-cli/completion.ps1' }; if (-not $dkFile -or -not (Test-Path $dkFile)) { $dkFile = '<安装时的绝对路径>' }; if (Test-Path $dkFile) { . $dkFile }; Remove-Variable dkCmd, dkFile -ErrorAction SilentlyContinue }
+```
+
+它每次都按 `deploy-kit` 命令在 PATH 里的实际位置反推补全脚本，因此 CLI 搬家、`npm i -g` 重装、nvm 切换 node 版本（全局目录跟着变）都不会再失效；只有命令完全找不到时才回退到安装时记录的绝对路径，且找不到时静默跳过，不会报错。
+
+**`tar: Option --force-local is not supported`**
+
+旧版本（≤1.0.4）在 Windows 下无条件给 tar 加 `--force-local`，而 Windows 自带的 bsdtar 不认识该参数，打包阶段直接失败。1.0.5 起已改为失败回退，直接升级即可：
+
+```bash
+npm i -g @wujiabao/deploy-kit-cli@latest
+```
 
 ## License
 

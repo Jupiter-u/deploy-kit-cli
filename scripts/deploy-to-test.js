@@ -102,12 +102,23 @@ function buildArchive(tmpDir) {
   const name = `deploy-${timestamp()}.tar.gz`
   const archive = path.join(tmpDir, name)
   log('打包构建产物...')
-  // Windows 下 C:\... 的冒号会被 tar 误判为远程主机，改用相对文件名 + --force-local 规避
-  const tarArgs = ['-czf', name, '-C', DIST, '.']
-  if (process.platform === 'win32') tarArgs.unshift('--force-local')
-  const tar = spawnSync('tar', tarArgs, { encoding: 'utf8', cwd: tmpDir })
-  if (tar.status !== 0) die(`打包失败: ${(tar.stderr || '').trim() || '请确认系统已安装 tar'}`)
-  return { archive, archiveArg: name, remoteArchive: `${CONFIG.archiveDir.replace(/\/+$/, '')}/${name}` }
+  // Windows 自带 tar 是 bsdtar，不支持 GNU 的 --force-local；
+  // 只有 MSYS/GNU tar 才会把 D:\ 的盘符误判成远程主机，故失败时再追加该参数重试
+  const baseArgs = ['-czf', name, '-C', DIST, '.']
+  const attempts = process.platform === 'win32' ? [baseArgs, ['--force-local', ...baseArgs]] : [baseArgs]
+  let lastErr = ''
+  for (const args of attempts) {
+    const tar = spawnSync('tar', args, { encoding: 'utf8', cwd: tmpDir })
+    if (tar.status === 0 && fs.existsSync(archive)) {
+      return { archive, archiveArg: name, remoteArchive: `${CONFIG.archiveDir.replace(/\/+$/, '')}/${name}` }
+    }
+    if (tar.error && tar.error.code === 'ENOENT') {
+      die('未找到 tar 命令：Windows 10 1809+ 自带 bsdtar，请在「设置 → 应用 → 可选功能」确认已安装，或把 Git Bash / 7-Zip 的 tar 加入 PATH')
+    }
+    lastErr = (tar.stderr || '').trim()
+    fs.rmSync(archive, { force: true })
+  }
+  die(`打包失败: ${lastErr || '请确认系统已安装 tar'}`)
 }
 
 function upload(cwd, archiveArg, remoteArchive, env) {
