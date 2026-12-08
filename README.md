@@ -10,6 +10,7 @@
 
 ```bash
 npm i -g @wujiabao/deploy-kit-cli
+deploy-kit --v       # 查看版本
 deploy-kit --help
 ```
 

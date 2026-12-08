@@ -33,6 +33,7 @@ $script:DeployKitCompleter = {
         '--pass=',
         '--remote=',
         '--force',
+        '--v',
         '--print',
         '--copy',
         '--install-completion',

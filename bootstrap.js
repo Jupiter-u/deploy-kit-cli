@@ -13,7 +13,8 @@ const path = require('path')
 const SOURCE_SCRIPTS = path.join(__dirname, 'scripts')
 const SCRIPT_FILES = ['publish-to-php.js', 'deploy-to-test.js']
 // 全局安装后 completion.ps1 在 <npm 全局目录>/node_modules/<包名>/ 下，用于运行时定位
-const PKG_NAME = require(path.join(__dirname, 'package.json')).name
+const PKG = require(path.join(__dirname, 'package.json'))
+const PKG_NAME = PKG.name
 
 const NPM_SCRIPTS = {
   'publish:php': 'node scripts/publish-to-php.js',
@@ -68,6 +69,7 @@ function printUsage() {
   --pass=      SSH 密码
   --remote=    服务器上被覆盖的目录
   --force      覆盖已存在的配置和脚本
+  --v          输出 CLI 版本
   --print      只打印可直接修改使用的完整命令模板
   --copy       把参数模板复制到剪贴板
   --install-completion  把 Tab 补全写入 PowerShell $PROFILE
@@ -77,6 +79,10 @@ function printUsage() {
   ${buildCommandTemplate()}`)
 }
 
+if (args.v === true) {
+  console.log(PKG.version)
+  process.exit(0)
+}
 if (args.help === true) {
   printUsage()
   process.exit(0)
