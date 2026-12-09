@@ -23,9 +23,17 @@ const NPM_SCRIPTS = {
   'build:publish': 'npm run build && node scripts/publish-to-php.js && node scripts/deploy-to-test.js',
 }
 
+// 需要取值的参数：必须写成 --key=value，否则视为缺值直接报错
+const VALUE_OPTIONS = ['cwd', 'dist', 'repo', 'target', 'tracked', 'host', 'user', 'pass', 'remote']
+
 function parseArgs(argv) {
   const args = {}
   argv.forEach((item) => {
+    // 短选项 -v 与长选项 --v / --version 等价
+    if (item === '-v') {
+      args.v = true
+      return
+    }
     if (!item.startsWith('--')) return
     const idx = item.indexOf('=')
     if (idx === -1) args[item.slice(2)] = true
@@ -35,6 +43,25 @@ function parseArgs(argv) {
 }
 
 const args = parseArgs(process.argv.slice(2))
+
+// --dist dist 这类空格写法会让 --dist 变成 true，进而生成 "distDir": true 的错误配置，
+// 所以在动手写任何文件之前就报错退出
+const missingValue = VALUE_OPTIONS.filter((name) => args[name] === true || args[name] === '')
+if (missingValue.length > 0) {
+  missingValue.forEach((name) => {
+    console.error(`[bootstrap] [ERROR] --${name} 缺少值，请写成 --${name}=值（等号后紧跟值，不能留空格）`)
+  })
+  console.error('[bootstrap] 未做任何改动，执行 deploy-kit --help 查看可用参数')
+  process.exit(1)
+}
+
+// 不带任何参数时只给提示，不在当前目录直接生成文件
+if (process.argv.slice(2).length === 0) {
+  console.log('[bootstrap] 没有收到任何参数，未做任何改动。请带上参数在目标项目根目录执行，例如 --cwd / --dist / --repo 等选项：')
+  printUsage()
+  process.exit(1)
+}
+
 const TARGET_ROOT = path.resolve(args.cwd || process.cwd())
 const FORCE = args.force === true || args.force === 'true'
 
@@ -69,7 +96,7 @@ function printUsage() {
   --pass=      SSH 密码
   --remote=    服务器上被覆盖的目录
   --force      覆盖已存在的配置和脚本
-  --v          输出 CLI 版本
+  --v          输出 CLI 版本（-v、--version 等价）
   --print      只打印可直接修改使用的完整命令模板
   --copy       把参数模板复制到剪贴板
   --install-completion  把 Tab 补全写入 PowerShell $PROFILE
@@ -79,7 +106,7 @@ function printUsage() {
   ${buildCommandTemplate()}`)
 }
 
-if (args.v === true) {
+if (args.v === true || args.version === true) {
   console.log(PKG.version)
   process.exit(0)
 }

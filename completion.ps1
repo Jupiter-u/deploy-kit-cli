@@ -34,6 +34,8 @@ $script:DeployKitCompleter = {
         '--remote=',
         '--force',
         '--v',
+        '-v',
+        '--version',
         '--print',
         '--copy',
         '--install-completion',

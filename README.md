@@ -10,7 +10,7 @@
 
 ```bash
 npm i -g @wujiabao/deploy-kit-cli
-deploy-kit --v       # 查看版本
+deploy-kit --v       # 查看版本（-v、--version 等价）
 deploy-kit --help
 ```
 
@@ -25,6 +25,8 @@ deploy-kit --dist=dist --repo=../server --target=../server/public --host=SERVER_
 
 不想切目录可用 `--cwd=D:\proj\app` 指定项目根。未传的服务器参数会写成 `<...>` 占位符，之后手动补全即可。
 
+直接执行 `deploy-kit`（不带任何参数）只会打印提示和帮助，不对当前目录做任何改动。
+
 **记不住参数？**
 
 ```bash
@@ -34,6 +36,8 @@ deploy-kit --install-completion  # 安装 PowerShell Tab 补全
 ```
 
 ## 参数说明
+
+参数必须写成 `--key=value` 形式；用空格分隔（如 `--dist dist`）或只写 `--dist` 会直接报错退出，不会生成或修改任何文件。
 
 | 参数 | 说明 | 默认值 |
 | --- | --- | --- |
@@ -45,6 +49,11 @@ deploy-kit --install-completion  # 安装 PowerShell Tab 补全
 | `--host=` / `--user=` / `--pass=` | SSH 连接信息 | 占位符 `<...>` |
 | `--remote=` | 服务器上被覆盖的目录 | 占位符 `<...>` |
 | `--force` | 覆盖已存在的配置和脚本 | 不覆盖 |
+| `--v` / `-v` / `--version` | 输出 CLI 版本 | - |
+| `--print` | 只打印参数模板，不改动任何文件 | - |
+| `--copy` | 把参数模板复制到剪贴板（Windows `clip`） | - |
+| `--install-completion` | 把 Tab 补全写入 PowerShell `$PROFILE` | - |
+| `--help` | 显示帮助 | - |
 
 ## 使用
 
@@ -85,14 +94,17 @@ npm run deploy:test     # 只打包上传到服务器
 | `publish.repoDir` / `publish.targetDir` | 目标 git 仓库目录 / 产物替换目标目录 |
 | `publish.trackedPath` | 提交范围，相对 `repoDir` |
 | `publish.maxPushAttempts` | 推送失败自动重试次数，默认 5 |
+| `publish.commitMessage` | 提交信息模板，`{time}` 会替换为当前时间 |
 | `remote.host/user/password` | SSH 连接信息 |
 | `remote.target` | 远端替换目标目录 |
 | `remote.archiveDir` | 远端临时存放上传包的目录，默认 `/tmp` |
+| `remote.dirMode` / `remote.fileMode` | 部署后统一设置的目录 / 文件权限，默认 `755` / `644`，置空则跳过 |
 
-环境变量覆盖（优先级高于配置文件）：
+环境变量覆盖对应配置项（优先级高于配置文件）：
 
 ```bash
-DEPLOY_HOST / DEPLOY_USER / DEPLOY_PASS / DEPLOY_PATH / DEPLOY_CONFIG
+DEPLOY_HOST / DEPLOY_USER / DEPLOY_PASS / DEPLOY_PATH   # 覆盖 remote.host / user / password / target
+DEPLOY_CONFIG                                          # 指定另一个配置文件路径，默认 ./deploy.config.json
 ```
 
 > 安全提示：`deploy.config.json` 内含服务器密码，务必加入 `.gitignore` 不入库；也可只通过 `DEPLOY_PASS` 环境变量提供密码。
