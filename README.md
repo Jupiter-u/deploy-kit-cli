@@ -4,7 +4,7 @@
 
 - npm 包名：`@wujiabao/deploy-kit-cli`
 - 终端命令：`deploy-kit`
-- 脚本只依赖 Node.js 内置模块；远程部署额外依赖系统的 `tar`、`ssh`、`scp`（Windows 10+ 自带 OpenSSH 即可）
+- 脚本只依赖 Node.js 内置模块；远程部署额外依赖系统的 `tar`、`ssh`、`scp`（Windows 10+ 自带 OpenSSH，macOS 自带，均无需额外安装）
 
 ## 安装
 
@@ -32,7 +32,7 @@ deploy-kit --dist=dist --repo=../server --target=../server/public --host=SERVER_
 ```bash
 deploy-kit --print            # 打印参数模板
 deploy-kit --copy             # 复制参数模板到剪贴板
-deploy-kit --install-completion  # 安装 PowerShell Tab 补全
+deploy-kit --install-completion  # 安装 Tab 补全（Windows: PowerShell，macOS: zsh）
 ```
 
 ## 参数说明
@@ -51,8 +51,8 @@ deploy-kit --install-completion  # 安装 PowerShell Tab 补全
 | `--force` | 覆盖已存在的配置和脚本 | 不覆盖 |
 | `--v` / `-v` / `--version` | 输出 CLI 版本 | - |
 | `--print` | 只打印参数模板，不改动任何文件 | - |
-| `--copy` | 把参数模板复制到剪贴板（Windows `clip`） | - |
-| `--install-completion` | 把 Tab 补全写入 PowerShell `$PROFILE` | - |
+| `--copy` | 把参数模板复制到剪贴板（Windows `clip` / macOS `pbcopy`） | - |
+| `--install-completion` | 写入 Tab 补全（Windows 写 PowerShell `$PROFILE`，macOS 写 `~/.zshrc`） | - |
 | `--help` | 显示帮助 | - |
 
 ## 使用

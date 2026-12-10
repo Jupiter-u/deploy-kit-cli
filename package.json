@@ -28,6 +28,7 @@
   "files": [
     "bootstrap.js",
     "completion.ps1",
+    "completion.zsh",
     "scripts",
     "deploy.config.template.json",
     "README.md",

@@ -99,7 +99,7 @@ function printUsage() {
   --v          输出 CLI 版本（-v、--version 等价）
   --print      只打印可直接修改使用的完整命令模板
   --copy       把参数模板复制到剪贴板
-  --install-completion  把 Tab 补全写入 PowerShell $PROFILE
+  --install-completion  写入 Tab 补全（Windows: $PROFILE，macOS: ~/.zshrc）
   --help       显示本帮助
 
 参数模板（复制后改值即可）:
@@ -170,9 +170,70 @@ function isCompletionLine(line) {
   return /deploy-kit/i.test(line) && /completion\.ps1/i.test(line)
 }
 
+function isZshCompletionLine(line) {
+  return /deploy-kit/i.test(line) && /completion\.zsh/i.test(line)
+}
+
+// macOS 默认 shell 是 zsh：把 completion.zsh 的引用写进 ~/.zshrc（存在 ZDOTDIR 时以它为准）
+// 与 PowerShell 版本一样，旧引用行会就地替换，避免重复 source 或指向已删除的旧路径
+function installZshCompletion() {
+  const os = require('os')
+  const zshrc = path.join(process.env.ZDOTDIR || os.homedir(), '.zshrc')
+  const completion = path.join(__dirname, 'completion.zsh')
+  const line = `[ -f "${completion}" ] && . "${completion}"  # deploy-kit Tab 补全`
+
+  if (!fs.existsSync(path.dirname(zshrc))) {
+    console.log(`[bootstrap] 未找到 ${path.dirname(zshrc)}，请手动在 ~/.zshrc 里加一行：`)
+    console.log(`  ${line}`)
+    return
+  }
+
+  try {
+    const content = fs.existsSync(zshrc) ? fs.readFileSync(zshrc, 'utf8') : ''
+    const eol = content.includes('\r\n') ? '\r\n' : '\n'
+    const lines = content.split(/\r?\n/)
+    const hits = lines.filter(isZshCompletionLine)
+
+    if (hits.length === 1 && hits[0].trim() === line) {
+      log(`补全已是最新: ${zshrc}`)
+      log('完成，重开终端后输入 deploy-kit 再按 Tab 即可补出参数模板')
+      return
+    }
+
+    if (hits.length > 0) {
+      let replaced = false
+      const next = []
+      lines.forEach((item) => {
+        if (!isZshCompletionLine(item)) {
+          next.push(item)
+          return
+        }
+        if (replaced) return
+        next.push(line)
+        replaced = true
+      })
+      fs.writeFileSync(zshrc, next.join(eol), 'utf8')
+      log(`补全路径已更新: ${zshrc}`)
+    } else {
+      const prefix = content === '' ? '' : content.endsWith('\n') ? content : `${content}${eol}`
+      fs.writeFileSync(zshrc, `${prefix}${line}${eol}`, 'utf8')
+      log(`已写入补全配置: ${zshrc}`)
+    }
+    log('完成，重开终端后输入 deploy-kit 再按 Tab 即可补出参数模板')
+  } catch (err) {
+    console.log(`[bootstrap] [WARN] 写入失败 ${zshrc}: ${err.code || err.message}`)
+    console.log('请手动在 ~/.zshrc 里加一行：')
+    console.log(`  ${line}`)
+  }
+}
+
 // 把 completion.ps1 引用写进 PowerShell 的 $PROFILE，启用 Tab 补全
 // 已有引用行（常见于 deploy-kit 搬家后指向旧路径）会就地更新，旧路径导致的每次启动报错同时被修掉
 function installCompletion() {
+  if (process.platform === 'darwin') {
+    installZshCompletion()
+    return
+  }
   const line = buildCompletionLine()
   const targets = detectProfileFiles()
 
@@ -242,7 +303,9 @@ function installCompletion() {
 function copyTemplate() {
   const { spawnSync } = require('child_process')
   const text = buildCommandTemplate()
-  const r = spawnSync('clip', [], { input: text })
+  // Windows 用 clip，macOS 用 pbcopy
+  const clip = process.platform === 'darwin' ? 'pbcopy' : 'clip'
+  const r = spawnSync(clip, [], { input: text })
   if (r.status === 0) {
     log('参数模板已复制到剪贴板，粘贴后改值即可：')
     log(text)
