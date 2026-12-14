@@ -11,20 +11,28 @@ const fs = require('fs')
 const path = require('path')
 
 const SOURCE_SCRIPTS = path.join(__dirname, 'scripts')
-const SCRIPT_FILES = ['publish-to-php.js', 'deploy-to-test.js']
+const SCRIPT_FILES = ['publish-repo.js', 'publish-to-php.js', 'deploy-to-test.js', 'verify-release.js']
 // 全局安装后 completion.ps1 在 <npm 全局目录>/node_modules/<包名>/ 下，用于运行时定位
 const PKG = require(path.join(__dirname, 'package.json'))
 const PKG_NAME = PKG.name
 
-const NPM_SCRIPTS = {
-  'publish:php': 'node scripts/publish-to-php.js',
-  'deploy:test': 'node scripts/deploy-to-test.js',
-  'publish:all': 'node scripts/publish-to-php.js && node scripts/deploy-to-test.js',
-  'build:publish': 'npm run build && node scripts/publish-to-php.js && node scripts/deploy-to-test.js',
+// release 里的构建命令跟随 --build（默认 build），项目用 vite / build:prod 之类也能对上
+function buildNpmScripts(buildScript) {
+  const build = `npm run ${buildScript || 'build'}`
+  return {
+    'publish:repo': 'node scripts/publish-repo.js',
+    'publish:php': 'node scripts/publish-to-php.js',
+    'deploy:test': 'node scripts/deploy-to-test.js',
+    'publish:all': 'node scripts/publish-to-php.js && node scripts/deploy-to-test.js',
+    'build:publish': `${build} && node scripts/publish-to-php.js && node scripts/deploy-to-test.js`,
+    release: `node scripts/publish-repo.js && ${build} && node scripts/publish-to-php.js && node scripts/deploy-to-test.js`,
+    verify: 'node scripts/verify-release.js',
+    'verify:remote': 'node scripts/verify-release.js --remote',
+  }
 }
 
 // 需要取值的参数：必须写成 --key=value，否则视为缺值直接报错
-const VALUE_OPTIONS = ['cwd', 'dist', 'repo', 'target', 'tracked', 'host', 'user', 'pass', 'remote']
+const VALUE_OPTIONS = ['cwd', 'dist', 'build', 'repo', 'target', 'tracked', 'source', 'source-paths', 'host', 'user', 'pass', 'remote']
 
 function parseArgs(argv) {
   const args = {}
@@ -65,6 +73,14 @@ if (process.argv.slice(2).length === 0) {
 const TARGET_ROOT = path.resolve(args.cwd || process.cwd())
 const FORCE = args.force === true || args.force === 'true'
 
+// Git Bash（MSYS）会把 --remote=/var/www/xxx 当成路径自动转成 D:/.../var/www/xxx，
+// 写进配置就成了错误的远端目录，这里提前拦一下
+if (typeof args.remote === 'string' && /^[A-Za-z]:[\\/]/.test(args.remote)) {
+  console.error(`[bootstrap] [WARN] --remote 被解析成 Windows 路径: ${args.remote}`)
+  console.error('[bootstrap] [WARN] 在 Git Bash 中执行时，MSYS 会把 /var/www/... 自动转成盘符路径。')
+  console.error('[bootstrap] [WARN] 请改用 PowerShell / cmd 执行，或在命令前加 MSYS_NO_PATHCONV=1 后重试')
+}
+
 const log = (msg) => console.log(`[bootstrap] ${msg}`)
 const warn = (msg) => console.log(`[bootstrap] [SKIP] ${msg}`)
 
@@ -88,9 +104,12 @@ function printUsage() {
   console.log(`用法: deploy-kit [选项]
   --cwd=       目标项目根目录（默认当前目录）
   --dist=      打包产物目录（默认 dist）
-  --repo=      后端 git 仓库目录（默认 .）
+  --build=     构建命令里的脚本名，用于 release 串联（默认 build）
+  --repo=      产物所在 git 仓库目录（默认 .）
   --target=    产物覆盖到仓库里的目录（默认 public）
   --tracked=   git add 范围，相对 repo（默认 public）
+  --source=    源码仓库目录，相对本文件（默认 . 即当前项目根）
+  --source-paths=  源码提交范围，逗号分隔，相对 source（默认 .）
   --host=      SSH 主机
   --user=      SSH 账号
   --pass=      SSH 密码
@@ -336,6 +355,17 @@ function writeIfNeeded(file, content, label) {
 }
 
 function buildConfig() {
+  const sourcePaths = (args['source-paths'] || '.')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+
+  const source = {
+    repoDir: args.source || '.',
+    paths: sourcePaths.length > 0 ? sourcePaths : ['.'],
+    commitMessage: 'chore: 更新源码 {time}',
+    maxPushAttempts: 5,
+  }
   const publish = {
     repoDir: args.repo || '.',
     targetDir: args.target || 'public',
@@ -352,7 +382,7 @@ function buildConfig() {
     dirMode: '755',
     fileMode: '644',
   }
-  return { distDir: args.dist || 'dist', publish, remote }
+  return { distDir: args.dist || 'dist', source, publish, remote }
 }
 
 function copyScripts() {
@@ -384,7 +414,7 @@ function patchPackageJson() {
   pkg.scripts = pkg.scripts || {}
   const added = []
   const skipped = []
-  Object.entries(NPM_SCRIPTS).forEach(([key, cmd]) => {
+  Object.entries(buildNpmScripts(args.build || 'build')).forEach(([key, cmd]) => {
     if (pkg.scripts[key]) skipped.push(key)
     else {
       pkg.scripts[key] = cmd
@@ -416,11 +446,14 @@ function patchGitignore() {
 }
 
 function buildReadmeSection(config) {
-  const { distDir, publish, remote } = config
+  const { distDir, source, publish, remote } = config
+  const buildScript = args.build || 'build'
   const targetInRepo = path
     .relative(path.resolve(TARGET_ROOT, publish.repoDir), path.resolve(TARGET_ROOT, publish.targetDir))
     .replace(/\\/g, '/')
   const tracked = publish.trackedPath || targetInRepo
+  const sourceRepo = source.repoDir || '.'
+  const sourcePaths = (source.paths || ['.']).join(' ')
 
   return `<!-- deploy-kit:start -->
 ## 构建产物发布与部署
@@ -431,17 +464,33 @@ function buildReadmeSection(config) {
 
 | 命令 | 说明 |
 | --- | --- |
-| \`npm run build:publish\` | 打包 + 发布到目标仓库并推送 + 部署测试环境（日常发布用这个） |
-| \`npm run publish:all\` | 不打包，发布 + 部署 |
-| \`npm run publish:php\` | 不打包，仅把 \`${distDir}\` 覆盖到 \`${publish.repoDir}/${targetInRepo}\` 并 git 提交推送 |
-| \`npm run deploy:test\` | 不打包，仅把 \`${distDir}\` 覆盖到远程 \`${remote.target}\` |
+| \`npm run release\` | **完整发布**：源码仓库提交推送 → 构建 → 产物发布并推送 → 部署测试环境 → （建议再跑一次 \`npm run verify\`） |
+| \`npm run publish:repo\` | 只把源码提交并推送到源码仓库（\`${sourceRepo}\`，范围 \`${sourcePaths}\`） |
+| \`npm run build:publish\` | 构建 + 产物发布 + 部署（不动源码仓库） |
+| \`npm run publish:all\` | 不构建，产物发布 + 部署 |
+| \`npm run publish:php\` | 不构建，仅把 \`${distDir}\` 同步到 \`${publish.repoDir}/${targetInRepo}\` 并 git 提交推送 |
+| \`npm run deploy:test\` | 不构建，仅把 \`${distDir}\` 同步到远程 \`${remote.target}\` |
+| \`npm run verify\` | 发布后校验：产物一致性 + 两个仓库是否干净/已推送 |
+| \`npm run verify:remote\` | 额外比对服务器上 \`version.json\` 与本地是否一致 |
+
+单脚本可加参数：\`node scripts/publish-repo.js -m "说明"\`（自定义提交信息）、\`node scripts/publish-php.js --dry-run\`（只看要改哪些文件）、\`--no-delete\`（只覆盖不删旧文件）、\`--fast\`（只比大小不比内容）、\`--full\`（回到整目录替换）。
+
+### 源码仓库流程（publish-repo.js）
+
+1. 校验仓库状态：处于 rebase / merge 中直接中止，避免把半成品提上去。
+2. \`git add -A -- ${sourcePaths}\`，无暂存变更则跳过提交。
+3. 有变更才 \`git commit\`（信息模板 \`source.commitMessage\`，\`{time}\` 替换为当前时间）。
+4. \`git pull --rebase --autostash\` 同步远端 → \`git push\`，失败自动重试；冲突时暂停等人工处理。
+5. 没有新提交但本地有未推送的历史提交时，仍会执行推送。
 
 ### 发布流程（publish-to-php.js）
 
-1. 读取 \`${distDir}\` 的顶层条目。
-2. 严格替换：\`${publish.targetDir}\` 下同名条目先删除再整目录复制，旧 hash 文件不会残留；\`${distDir}\` 里没有的条目保持不动。
+1. 扫描 \`${distDir}\` 的全部文件，按「目标缺失 / 大小不同 / 大小相同但内容不同」判定需要拷贝的集合（文件名带 hash 的产物同名即同内容；\`index.html\`、\`version.json\` 这类靠分块内容比对兜住）。
+2. \`${publish.targetDir}\` 下只清理「本次产物里已不存在」的旧文件（旧 hash 的 js/css），\`${distDir}\` 里没有的顶层条目保持不动；删除后产生的空目录一并清掉。
 3. 在 \`${publish.repoDir}\` 仓库执行 \`git add -A -- ${tracked}\`，有变更才提交，无变更跳过。
 4. \`git pull --rebase --autostash\` 同步远端后 \`git push\`，非快进自动重试。
+
+> 相比「整目录先删后拷」，增量同步只动真正变化的文件（一次发布通常只有几个），既快也不会触发系统的批量删除保护；需要旧行为时加 \`--full\`。
 
 冲突处理：
 
@@ -458,14 +507,26 @@ function buildReadmeSection(config) {
 4. 统一权限：目录 \`${remote.dirMode || '-'}\`、文件 \`${remote.fileMode || '-'}\`（配置为空则跳过）。
 5. 临时包与临时目录自动清理。
 
+### 校验（verify-release.js）
+
+发布后跑 \`npm run verify\`，逐项检查并给出 \`[OK]\`/\`[FAIL]\`：
+
+1. \`${distDir}\` 存在且非空。
+2. \`${publish.targetDir}\` 与 \`${distDir}\` 的文件集合、大小完全一致（缺文件 / 多文件 / 大小不符都会列出）。
+3. 源码仓库 \`${sourceRepo}\` 与产物仓库 \`${publish.repoDir}\` 工作区干净、无未推送提交。
+4. 加 \`--remote\`（\`npm run verify:remote\`）时，比对服务器上 \`${remote.target}/version.json\` 与本地 \`${distDir}/version.json\`，判断部署是否真的生效。
+
+退出码：全部通过 0，有问题 1，可直接用于 CI 或发布脚本最后一步。
+
 ### 注意
 
-- 发布前确认 \`deploy.config.json\` 里的 \`distDir\`、\`publish\`、\`remote\` 与实际项目一致。
+- 发布前确认 \`deploy.config.json\` 里的 \`distDir\`、\`source\`、\`publish\`、\`remote\` 与实际项目一致。
 - 服务器地址、账号通过 \`deploy.config.json\` 或环境变量 \`DEPLOY_HOST\`/\`DEPLOY_USER\`/\`DEPLOY_PASS\`/\`DEPLOY_PATH\` 提供；配置文件含密码，已加入 \`.gitignore\`，不要提交。
 - 部署账号对 \`${remote.target}\` 没有写权限时，脚本会给出修复命令：
   \`sudo chown -R <user>:<user> ${remote.target}\`、\`sudo chmod -R u+rwX ${remote.target}\`，修复后重试。
-- 远端替换是「删掉再复制」，不保留历史文件，重要环境请先备份。
-- 远程部署依赖系统的 \`tar\`、\`ssh\`、\`scp\`（Windows 10+ 自带 OpenSSH 与 bsdtar 即可；脚本兼容 bsdtar 不支持 GNU 参数 \`--force-local\` 的情况）。
+- 远端替换仍是「删掉再复制」，不保留历史文件，重要环境请先备份。
+- 远程部署与 \`--remote\` 校验依赖系统的 \`tar\`、\`ssh\`、\`scp\`（Windows 10+ 自带 OpenSSH 与 bsdtar 即可；脚本兼容 bsdtar 不支持 GNU 参数 \`--force-local\` 的情况）。
+- 若本机有「批量删除保护」（如 IDE / 沙箱对单次删除文件数设阈值），不要用 \`--full\`，默认的增量同步只会删除少量过期文件，不会触发。
 <!-- deploy-kit:end -->`
 }
 
@@ -525,9 +586,12 @@ function main() {
 
   console.log('')
   log('接入完成，接下来：')
-  console.log('  1. 检查 deploy.config.json 里的 distDir、publish、remote 是否符合项目实际')
-  console.log('  2. npm run build:publish      # 打包 + 发布 + 部署')
-  console.log('     npm run publish:php        # 只发布到本地目标仓库并推送')
+  console.log('  1. 检查 deploy.config.json 里的 distDir、source、publish、remote 是否符合项目实际')
+  console.log('  2. npm run release            # 完整发布：源码推送 → 构建 → 产物发布 → 部署')
+  console.log('     npm run verify             # 发布后校验（加 --remote 比对线上 version.json）')
+  console.log('     npm run build:publish      # 不推源码，只构建 + 产物发布 + 部署')
+  console.log('     npm run publish:repo       # 只提交推送源码仓库')
+  console.log('     npm run publish:php        # 只把产物同步到目标仓库并推送')
   console.log('     npm run deploy:test        # 只部署到远程服务器')
 }
 

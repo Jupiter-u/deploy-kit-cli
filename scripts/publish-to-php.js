@@ -1,9 +1,19 @@
 /* 构建产物发布到目标仓库并推送（配置驱动，配置见项目根目录 deploy.config.json）
- * 用法: node scripts/publish-to-php.js
+ * 用法: node scripts/publish-to-php.js [--no-delete] [--full] [--fast] [--dry-run]
  * 流程:
- *   1. 按 dist 顶层条目严格替换 targetDir 下同名条目（先删除再复制）
- *   2. 在目标仓库提交 trackedPath 的变更
- *   3. pull --rebase 同步远端，再 push；冲突时暂停，等人处理完按 Enter 继续
+ *   1. 增量同步：按「目标缺失 / 大小不同 / 大小相同但内容不同」判定需要拷贝的文件
+ *      文件名带 hash 的产物同名即同内容，比对很快；不带 hash 的 index.html、version.json
+ *      靠内容比对兜住，避免「大小没变、内容变了」被漏掉
+ *   2. 清理陈旧文件：只删「本次产物里已不存在」的旧文件（旧 hash 的 js/css 等），
+ *      dist 里没有的顶层条目保持不动 —— 不再每次白删几百个未变文件，也避开系统的批量删除保护
+ *   3. 在目标仓库提交 trackedPath 的变更
+ *   4. pull --rebase 同步远端，再 push；冲突时暂停，等人处理完按 Enter 继续
+ *
+ * 选项:
+ *   --no-delete   只覆盖不删除（旧 hash 文件会留在目标仓库，逐渐堆积）
+ *   --full        回到「整目录先删后拷」的旧行为（大批量删除，可能被系统删除保护拦截）
+ *   --fast        只比文件大小、不比内容（更快，但同大小内容变更会被漏掉，不建议常用）
+ *   --dry-run     只打印将要新增/更新/删除的文件，不落盘、不提交、不推送
  */
 const fs = require('fs')
 const path = require('path')
@@ -19,6 +29,15 @@ const die = (msg) => {
   process.exit(1)
 }
 
+function parseFlags(argv) {
+  return {
+    noDelete: argv.includes('--no-delete'),
+    full: argv.includes('--full'),
+    dryRun: argv.includes('--dry-run'),
+    fast: argv.includes('--fast'),
+  }
+}
+
 function loadConfig() {
   if (!fs.existsSync(CONFIG_PATH)) die(`未找到配置文件: ${CONFIG_PATH}`)
   let config
@@ -32,6 +51,7 @@ function loadConfig() {
   return config
 }
 
+const FLAGS = parseFlags(process.argv.slice(2))
 const config = loadConfig()
 // 所有相对路径基于配置文件所在目录解析
 const BASE = path.dirname(CONFIG_PATH)
@@ -82,31 +102,176 @@ function currentBranch() {
   return r.stdout.trim()
 }
 
-function copyRecursive(src, dest) {
-  const stat = fs.statSync(src)
-  if (stat.isDirectory()) {
-    fs.mkdirSync(dest, { recursive: true })
-    fs.readdirSync(src).forEach((name) => copyRecursive(path.join(src, name), path.join(dest, name)))
-  } else {
-    fs.mkdirSync(path.dirname(dest), { recursive: true })
-    fs.copyFileSync(src, dest)
+function copyFile(src, dest) {
+  fs.mkdirSync(path.dirname(dest), { recursive: true })
+  fs.copyFileSync(src, dest)
+}
+
+function removeIfExists(target) {
+  if (fs.existsSync(target)) fs.rmSync(target, { recursive: true, force: true })
+}
+
+// 分块逐字节比对：大小相同但内容不同（如 index.html、version.json 这类文件名不带 hash 的文件）必须能识别出来
+function sameContent(a, b, size) {
+  const CHUNK = 1 << 20
+  const bufA = Buffer.allocUnsafe(CHUNK)
+  const bufB = Buffer.allocUnsafe(CHUNK)
+  let fa
+  let fb
+  try {
+    fa = fs.openSync(a, 'r')
+    fb = fs.openSync(b, 'r')
+    let remaining = size
+    while (remaining > 0) {
+      const n = Math.min(remaining, CHUNK)
+      const ra = fs.readSync(fa, bufA, 0, n, null)
+      const rb = fs.readSync(fb, bufB, 0, n, null)
+      if (ra !== rb) return false
+      if (ra === 0) break
+      if (Buffer.compare(bufA.subarray(0, ra), bufB.subarray(0, rb)) !== 0) return false
+      remaining -= ra
+    }
+    return true
+  } catch (err) {
+    return false
+  } finally {
+    if (fa !== undefined) fs.closeSync(fa)
+    if (fb !== undefined) fs.closeSync(fb)
   }
 }
 
-// 严格替换：dist 的每个顶层条目，先删除目标同名条目再整体复制；dist 没有的条目保持不动
-function publishFiles() {
+// 递归收集 dir 下所有文件，返回「相对 base 的 posix 路径 -> 文件大小」
+function collectFiles(dir, base = dir, out = new Map()) {
+  fs.readdirSync(dir, { withFileTypes: true }).forEach((entry) => {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) collectFiles(full, base, out)
+    else if (entry.isFile()) out.set(path.relative(base, full).split(path.sep).join('/'), fs.statSync(full).size)
+  })
+  return out
+}
+
+// 旧行为：dist 每个顶层条目，先删目标同名条目再整体复制
+function fullReplace() {
   const entries = fs.readdirSync(DIST)
   if (entries.length === 0) die(`构建产物为空: ${rel(DIST)}`)
-
+  if (FLAGS.dryRun) {
+    log(`[dry-run] 将整目录替换 ${entries.length} 个顶层条目: ${entries.join(', ')}`)
+    return { added: 0, updated: 0, removed: 0, entries, full: true }
+  }
   entries.forEach((name) => {
     const src = path.join(DIST, name)
     const dest = path.join(TARGET, name)
-    fs.rmSync(dest, { recursive: true, force: true })
-    copyRecursive(src, dest)
+    removeIfExists(dest)
+    if (fs.statSync(src).isDirectory()) {
+      collectFiles(src).forEach((_size, relPath) => copyFile(path.join(src, relPath), path.join(dest, relPath)))
+    } else {
+      copyFile(src, dest)
+    }
     log(`已替换 ${rel(dest)}`)
   })
+  return { added: 0, updated: 0, removed: 0, entries, full: true }
+}
 
-  return entries
+// 增量同步：只拷缺失/大小不同的文件，只删本次产物里没有的旧文件
+function syncIncremental() {
+  const entries = fs.readdirSync(DIST)
+  if (entries.length === 0) die(`构建产物为空: ${rel(DIST)}`)
+
+  const distFiles = new Map()
+  entries.forEach((name) => {
+    const src = path.join(DIST, name)
+    if (fs.statSync(src).isDirectory()) {
+      collectFiles(src).forEach((size, relPath) => distFiles.set(`${name}/${relPath}`, size))
+    } else {
+      distFiles.set(name, fs.statSync(src).size)
+    }
+  })
+
+  const added = []
+  const updated = []
+  const stale = []
+
+  distFiles.forEach((size, relPath) => {
+    const src = path.join(DIST, relPath)
+    const dest = path.join(TARGET, relPath)
+    let stat = null
+    try {
+      stat = fs.statSync(dest)
+    } catch (err) {
+      stat = null
+    }
+    if (!stat) {
+      added.push(relPath)
+      return
+    }
+    if (!stat.isFile() || stat.size !== size) {
+      updated.push(relPath)
+      return
+    }
+    // 大小相同后再比内容：文件名带 hash 的产物同名即同内容，比一次很快；
+    // 不带 hash 的 index.html / version.json 靠这一步才不会被漏掉
+    if (!FLAGS.fast && !sameContent(src, dest, size)) updated.push(relPath)
+  })
+
+  // 只在本产物覆盖到的顶层条目里清理陈旧文件，dist 没有的条目不动
+  entries.forEach((name) => {
+    const destRoot = path.join(TARGET, name)
+    if (!fs.existsSync(destRoot) || !fs.statSync(destRoot).isDirectory()) return
+    collectFiles(destRoot).forEach((_size, relPath) => {
+      const key = `${name}/${relPath}`
+      if (!distFiles.has(key)) stale.push(key)
+    })
+  })
+
+  const staleHint = FLAGS.noDelete ? '、陈旧文件保留（--no-delete）' : `、待删除 ${stale.length}`
+  log(`产物文件 ${distFiles.size} 个：新增 ${added.length}、更新 ${updated.length}${staleHint}`)
+
+  if (FLAGS.dryRun) {
+    const show = (label, list) => {
+      if (list.length === 0) return
+      log(`[dry-run] ${label} ${list.length} 个：${list.slice(0, 10).join(', ')}${list.length > 10 ? ' ...' : ''}`)
+    }
+    show('新增', added)
+    show('更新', updated)
+    if (!FLAGS.noDelete) show('删除', stale)
+    return { added: added.length, updated: updated.length, removed: stale.length, entries }
+  }
+
+  added.forEach((relPath) => copyFile(path.join(DIST, relPath), path.join(TARGET, relPath)))
+  updated.forEach((relPath) => copyFile(path.join(DIST, relPath), path.join(TARGET, relPath)))
+
+  if (!FLAGS.noDelete) {
+    stale.forEach((relPath) => fs.rmSync(path.join(TARGET, relPath), { force: true }))
+    pruneEmptyDirs(entries)
+  }
+
+  return { added: added.length, updated: updated.length, removed: FLAGS.noDelete ? 0 : stale.length, entries }
+}
+
+// 清理因陈旧文件删除而变空的子目录（顶层条目本身保留）
+function pruneEmptyDirs(entries) {
+  const walk = (dir, isTop) => {
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return false
+    let empty = true
+    fs.readdirSync(dir).forEach((name) => {
+      const full = path.join(dir, name)
+      if (fs.statSync(full).isDirectory()) {
+        if (!walk(full, false)) empty = false
+      } else {
+        empty = false
+      }
+    })
+    if (empty && !isTop) {
+      fs.rmdirSync(dir)
+      return true
+    }
+    return empty
+  }
+  entries.forEach((name) => walk(path.join(TARGET, name), true))
+}
+
+function publishFiles() {
+  return FLAGS.full ? fullReplace() : syncIncremental()
 }
 
 function commitBuild() {
@@ -117,13 +282,14 @@ function commitBuild() {
   const files = (diff.stdout || '').split('\n').filter(Boolean)
   if (files.length === 0) {
     log(`${TRACKED} 无变更，跳过提交`)
-    return
+    return 0
   }
 
   const message = COMMIT_TEMPLATE.replace('{time}', timestamp())
   const commit = git(['commit', '-m', message], { stdio: 'inherit' })
   if (commit.status !== 0) die('git commit 失败，请检查 git 用户配置或提交钩子')
   log(`已提交 ${files.length} 个文件变更`)
+  return files.length
 }
 
 function unmergedFiles() {
@@ -224,13 +390,31 @@ async function pushWithRetry(branch) {
 async function main() {
   checkEnv()
   log(`源目录: ${rel(DIST)}`)
-  log(`目标目录: ${rel(TARGET)}`)
+  log(`目标目录: ${rel(TARGET)}${FLAGS.full ? '（--full 整目录替换）' : '（增量同步）'}`)
 
-  const entries = publishFiles()
-  log(`已完成 ${entries.length} 个顶层条目的替换`)
+  const result = publishFiles()
+  if (FLAGS.dryRun) {
+    log('[dry-run] 未写入文件、未提交、未推送')
+    return
+  }
+  log(
+    result.full
+      ? `已完成 ${result.entries.length} 个顶层条目的替换`
+      : `同步完成：新增 ${result.added}、更新 ${result.updated}、删除 ${result.removed}`
+  )
 
+  const changed = commitBuild()
   const branch = currentBranch()
-  commitBuild()
+
+  if (changed === 0) {
+    // 没有新提交时也要确认本地没有历史遗留的未推送提交
+    const ahead = git(['rev-list', '--count', `origin/${branch}..HEAD`])
+    if (ahead.status === 0 && String(ahead.stdout || '').trim() === '0') {
+      log('产物无变化且无待推送提交，跳过推送')
+      return
+    }
+  }
+
   log(`当前分支: ${branch}，开始推送...`)
   await pushWithRetry(branch)
   log('发布完成')

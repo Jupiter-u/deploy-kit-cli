@@ -17,7 +17,8 @@ _deploy_kit() {
     '--dist=dist --repo=../server --target=../server/public --host=SERVER_IP --user=SSH_USER --pass=SSH_PASS --remote=/var/www/PROJECT/public'
   )
   value_flags=(
-    '--cwd=' '--dist=' '--repo=' '--target=' '--tracked='
+    '--cwd=' '--dist=' '--build=' '--repo=' '--target=' '--tracked='
+    '--source=' '--source-paths='
     '--host=' '--user=' '--pass=' '--remote='
   )
   plain_flags=(

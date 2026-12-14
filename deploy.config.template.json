@@ -1,8 +1,15 @@
 {
   "distDir": "<打包产物目录，如 dist / build / out>",
 
+  "source": {
+    "repoDir": "<源码 git 仓库目录，相对本文件所在目录，多为 . 即项目根>",
+    "paths": ["."],
+    "commitMessage": "chore: 更新源码 {time}",
+    "maxPushAttempts": 5
+  },
+
   "publish": {
-    "repoDir": "<后端 git 仓库目录，相对本文件所在目录，如 ../server>",
+    "repoDir": "<产物所在 git 仓库目录，如 ../server>",
     "targetDir": "<产物覆盖到仓库里的哪个目录，如 ../server/public>",
     "trackedPath": "<git add 的范围，相对 repoDir，如 public>",
     "commitMessage": "chore(public): 更新前端构建产物 {time}",

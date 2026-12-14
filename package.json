@@ -1,7 +1,7 @@
 {
   "name": "@wujiabao/deploy-kit-cli",
-  "version": "1.0.7",
-  "description": "前端构建产物发布与部署工具：一键接入项目、严格替换目标仓库并推送 Git、部署到远程服务器",
+  "version": "1.0.8",
+  "description": "发布部署工具：一键接入项目，源码仓库提交推送、构建产物增量同步并推送 Git、部署到远程服务器、发布后校验",
   "keywords": [
     "deploy",
     "deploy-kit",

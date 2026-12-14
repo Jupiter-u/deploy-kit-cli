@@ -19,10 +19,13 @@ deploy-kit-cli/
 ├── package.json                # npm 包配置（bin: deploy-kit）
 ├── bootstrap.js                # 一键接入脚本：自动生成配置、脚本、npm 命令、README 说明
 ├── completion.ps1              # PowerShell Tab 补全（Windows 可选）
+├── completion.zsh              # zsh Tab 补全（macOS 可选）
 ├── deploy.config.template.json # 配置模板（带占位符）
 ├── scripts/
-│   ├── publish-to-php.js       # 构建产物替换到目标仓库 + git 提交推送（冲突时暂停等人工处理）
-│   └── deploy-to-test.js       # 构建产物打包上传到远程服务器并严格替换
+│   ├── publish-repo.js         # 源码仓库提交推送（add → commit → pull --rebase → push）
+│   ├── publish-to-php.js       # 产物增量同步到目标仓库 + git 提交推送（冲突时暂停等人工处理）
+│   ├── deploy-to-test.js       # 产物打包上传到远程服务器并替换
+│   └── verify-release.js       # 发布后校验：产物一致性 + 仓库干净 + 可选比对线上 version.json
 ├── LICENSE
 └── README.md
 ```
@@ -41,7 +44,7 @@ npm i -g @wujiabao/deploy-kit-cli
 
 本地开发这个包时，也可以在包目录执行 `npm link`。
 
-之后在任意项目里直接用短命令，自动完成：拷贝两个脚本、生成 `deploy.config.json`、往 `package.json` 加 4 条命令、把配置加入 `.gitignore`、在 `README.md` 中补充发布部署说明（无 README 则新建，已有则追加；内容用 `<!-- deploy-kit:start/end -->` 标记，重复执行只更新这一节）。
+之后在任意项目里直接用短命令，自动完成：拷贝 4 个脚本、生成 `deploy.config.json`、往 `package.json` 加 8 条命令、把配置加入 `.gitignore`、在 `README.md` 中补充发布部署说明（无 README 则新建，已有则追加；内容用 `<!-- deploy-kit:start/end -->` 标记，重复执行只更新这一节）。
 
 ```bash
 cd D:\proj\app
@@ -113,9 +116,12 @@ deploy-kit --copy    # 直接 Ctrl+V 粘贴到终端改值
 | --- | --- | --- |
 | `--cwd=` | 目标项目根目录 | 当前目录 |
 | `--dist=` | 打包产物目录 | `dist` |
-| `--repo=` | 后端 git 仓库目录（相对配置文件） | `.` |
+| `--build=` | `release` 串联的构建脚本名（`npm run <build>`） | `build` |
+| `--repo=` | 产物 git 仓库目录（相对配置文件） | `.` |
 | `--target=` | 产物覆盖到仓库里的哪个目录 | `public` |
 | `--tracked=` | git add 范围，相对 `repo` | `public` |
+| `--source=` | 源码 git 仓库目录（相对配置文件） | `.` |
+| `--source-paths=` | 源码提交范围，逗号分隔，相对 `source` | `.` |
 | `--host=` / `--user=` / `--pass=` | SSH 连接信息 | 占位符 `<...>` |
 | `--remote=` | 服务器上被覆盖的目录 | 占位符 `<...>` |
 | `--force` | 覆盖已存在的配置和脚本 | 不覆盖 |
@@ -131,10 +137,14 @@ deploy-kit --copy    # 直接 Ctrl+V 粘贴到终端改值
 ```json
 {
   "scripts": {
+    "publish:repo": "node scripts/publish-repo.js",
     "publish:php": "node scripts/publish-to-php.js",
     "deploy:test": "node scripts/deploy-to-test.js",
     "publish:all": "node scripts/publish-to-php.js && node scripts/deploy-to-test.js",
-    "build:publish": "npm run build && node scripts/publish-to-php.js && node scripts/deploy-to-test.js"
+    "build:publish": "npm run build && node scripts/publish-to-php.js && node scripts/deploy-to-test.js",
+    "release": "node scripts/publish-repo.js && npm run build && node scripts/publish-to-php.js && node scripts/deploy-to-test.js",
+    "verify": "node scripts/verify-release.js",
+    "verify:remote": "node scripts/verify-release.js --remote"
   }
 }
 ```
@@ -195,22 +205,27 @@ D:\proj\app\
 
 ```bash
 cd D:\proj\app
-npm run build:publish
+npm run release        # 完整发布
+npm run verify         # 可选：--remote 还会比对线上 version.json
 ```
 
 依次会看到：
 
 ```
-[publish] 已替换 ../server/public/assets
-...
+[repo] 已提交 N 个文件变更
+[repo] git push 成功
+[repo] 源码仓库发布完成
+[publish] 同步完成：新增 a、更新 b、删除 c
 [publish] git push 成功
 [publish] 发布完成
 [deploy] 上传到 SERVER_IP:/tmp/deploy-xxx.tar.gz ...
 [deploy] replaced: assets
 ...
 [deploy] 远程部署完成
+[verify] 校验通过 ✔
 ```
 
+- 只打印 `[repo]` 没看到 `[publish]` → `package.json` 里的 `release` 链断了，检查是否漏了脚本
 - 只打印 `[publish] 发布完成` 没看到 `[deploy]` → 检查 `package.json` 里是否漏了 `deploy-to-test.js`
 - 停在 `>> 冲突已解决？按 Enter 继续` → 是 git 冲突，按下面「冲突处理」操作
 - 报 `没有写权限` → 按提示在服务器上 `chown` / `chmod` 后重跑
@@ -218,8 +233,10 @@ npm run build:publish
 ### 只想跑其中一半
 
 ```bash
-npm run publish:php   # 只做本地覆盖 + git 提交推送
+npm run publish:repo  # 只提交推送源码仓库
+npm run publish:php   # 只做产物同步 + git 提交推送
 npm run deploy:test   # 只打包上传到服务器
+npm run verify        # 只做发布后校验
 ```
 
 ## 配置说明
@@ -229,7 +246,11 @@ npm run deploy:test   # 只打包上传到服务器
 | 字段 | 说明 |
 | --- | --- |
 | `distDir` | 构建产物目录，默认 `dist` |
-| `publish.repoDir` | 目标 git 仓库目录，默认 `.`（当前项目） |
+| `source.repoDir` | 源码 git 仓库目录，默认 `.`（当前项目） |
+| `source.paths` | 源码提交范围（数组），相对 `repoDir`，默认 `["."]` |
+| `source.commitMessage` | 源码提交信息模板，`{time}` 会替换为时间戳 |
+| `source.maxPushAttempts` | 源码推送重试次数，默认 5 |
+| `publish.repoDir` | 产物 git 仓库目录，默认 `.`（当前项目） |
 | `publish.targetDir` | 产物替换目标目录 |
 | `publish.trackedPath` | 提交范围，相对 `repoDir`，默认取 `targetDir` 相对路径 |
 | `publish.commitMessage` | 提交信息模板，`{time}` 会替换为时间戳 |
@@ -238,6 +259,8 @@ npm run deploy:test   # 只打包上传到服务器
 | `remote.target` | 远端替换目标目录 |
 | `remote.archiveDir` | 远端临时存放上传包的目录，默认 `/tmp` |
 | `remote.dirMode/fileMode` | 复制后统一权限，设为空字符串可跳过 chmod |
+
+`source` 段可整段省略，等价于「源码仓库 = 配置文件所在目录，提交范围 `.`」。
 
 只想做本地发布时删掉 `remote` 段并去掉 npm 脚本里的 `deploy:test`；只想远程部署则删掉 `publish` 段。
 
@@ -255,12 +278,24 @@ DEPLOY_CONFIG=deploy.prod.json node scripts/deploy-to-test.js
 
 配置里出现 `<...>` 占位符说明模板还没填，脚本会按实际值报错（找不到目录或连不上服务器），按提示补全即可。
 
+## 源码发布逻辑（publish-repo.js）
+
+1. 校验仓库状态，处于 rebase / merge 中直接中止。
+2. `git add -A -- source.paths`（默认 `.`），无暂存变更则跳过提交。
+3. 有变更才提交，信息模板 `source.commitMessage`，`{time}` 替换为时间戳。
+4. `git pull --rebase --autostash origin <当前分支>` → `git push`，失败自动重试；冲突暂停等人工处理。
+5. 没有新提交但本地有未推送的历史提交时，仍会执行推送。
+
+支持 `-m "说明"` 自定义提交信息（自动追加时间戳）、`--allow-empty`（无变更也推送）、`--dry-run`（只看会提交什么）。
+
 ## 发布逻辑（publish-to-php.js）
 
-1. 读取 `distDir` 的顶层条目。
-2. 逐条**严格替换**：先删除 `targetDir` 下的同名条目，再整目录复制。旧的带 hash 文件不会残留；`dist` 里没有的条目（如后端自带的编辑器目录）保持不动。
+1. 扫描 `distDir` 全部文件，按「目标缺失 / 大小不同 / 大小相同但内容不同」判定需要拷贝的集合（带 hash 的产物同名即同内容；`index.html`、`version.json` 这类不带 hash 的靠分块内容比对兜住，避免漏同步）。
+2. **只删「本次产物里已不存在」的旧文件**（旧 hash 的 js/css），`distDir` 里没有的顶层条目（如后端自带的编辑器目录）保持不动；删除后产生的空目录一并清理。
 3. 在目标仓库 `git add -A -- trackedPath`，有变更则用模板信息提交；无变更跳过。
 4. `git pull --rebase --autostash origin <当前分支>` 同步远端，再 `git push`；非快进失败会自动重试，最多 `maxPushAttempts` 次。
+
+> 相比「整目录先删后拷」，增量同步一次发布通常只动几个文件，既快也不会触发 IDE / 沙箱的批量删除保护。需要旧行为加 `--full`，只覆盖不删加 `--no-delete`，只比大小（快但可能漏同步）加 `--fast`，只看差异加 `--dry-run`。
 
 冲突处理：
 
@@ -270,6 +305,17 @@ DEPLOY_CONFIG=deploy.prod.json node scripts/deploy-to-test.js
 - 放弃：`Ctrl+C` 后执行 `git rebase --abort`。
 
 启动前会校验：产物目录存在且非空、目标目录存在、目标是 git 仓库、没有未完成的 rebase/merge。
+
+## 发布校验（verify-release.js）
+
+逐项输出 `[OK]` / `[FAIL]`：
+
+1. `distDir` 存在且非空。
+2. `targetDir` 与 `distDir` 在**本次产物覆盖到的顶层条目**内文件集合与大小完全一致（缺文件 / 多文件 / 大小不符都会列出）。
+3. 源码仓库与产物仓库工作区干净、无未推送提交。
+4. 加 `--remote` 时，读取服务器上 `remote.target/version.json` 与本地 `distDir/version.json` 比对，判断部署是否真的生效。
+
+退出码：通过 0，有问题 1。
 
 ## 部署逻辑（deploy-to-test.js）
 
@@ -291,10 +337,12 @@ sudo chmod -R u+rwX <target>
 
 ## 注意事项
 
-- `distDir` 必须是**完整**的站点产物目录；顶层的每个条目都会被整体替换，确认后端是否依赖其中某些非前端文件。
-- 远端替换是「删掉再复制」，不保留旧文件；服务器上的历史版本需要靠备份或版本管理。
+- `distDir` 必须是**完整**的站点产物目录；顶层每个条目都参与同步，`distDir` 里没有的顶层条目保持不动。
+- 产物同步是增量的：只拷变化文件、只删过期文件，不会每次白删几百个未变文件；需要整目录替换时加 `--full`。
+- 远端替换仍是「删掉再复制」，不保留旧文件；服务器上的历史版本需要靠备份或版本管理。
 - 服务器密码写在配置里时务必让配置文件不入库；也可以只通过 `DEPLOY_PASS` 环境变量提供。
 - Windows 下 `tar`、`ssh`、`scp` 需在 PATH 中（Win10 1809+ 默认自带）。
+- 在 Git Bash 里执行 `deploy-kit` 时，`--remote=/var/www/...` 会被 MSYS 当成路径转成 `D:/.../var/www/...`；加 `MSYS_NO_PATHCONV=1` 前缀或改用 PowerShell / cmd 执行即可。
 
 ## 常见问题
 
